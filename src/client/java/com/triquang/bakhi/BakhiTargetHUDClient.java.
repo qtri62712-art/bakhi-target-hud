@@ -1,0 +1,160 @@
+package com.triquang.bakhi;
+
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.rendering.v1.HudElementRegistry;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.font.TextRenderer;
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.render.Camera;
+import net.minecraft.client.render.RenderTickCounter;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.text.Text;
+import net.minecraft.util.Identifier;
+import net.minecraft.util.math.Vec3d;
+import org.joml.Matrix4f;
+import org.joml.Quaternionf;
+import org.joml.Vector4f;
+
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
+
+public class BakhiTargetHUDClient implements ClientModInitializer {
+
+    private static final Identifier HUD_LAYER_ID = Identifier.of("bakhi_target_hud", "overhead_health");
+    private static final long DISPLAY_DURATION_MS = 20_000L;
+
+    private static class TargetState {
+        float lastHealth;
+        long lastHitTimeMs;
+
+        TargetState(float lastHealth, long lastHitTimeMs) {
+            this.lastHealth = lastHealth;
+            this.lastHitTimeMs = lastHitTimeMs;
+        }
+    }
+
+    private final Map<Integer, TargetState> hitTargets = new HashMap<>();
+
+    @Override
+    public void onInitializeClient() {
+        HudElementRegistry.attachElementAfter(
+                HudElementRegistry.MISC_OVERLAYS,
+                HUD_LAYER_ID,
+                this::renderOverheadHealth
+        );
+    }
+
+    private void renderOverheadHealth(DrawContext context, RenderTickCounter tickCounter) {
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client.player == null || client.world == null || client.options.hudHidden) {
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        float tickDelta = tickCounter.getTickDelta(true);
+
+        Entity attackedEntity = client.player.getAttacking();
+        if (attackedEntity instanceof LivingEntity livingAttacked && livingAttacked.isAlive()) {
+            hitTargets.put(livingAttacked.getId(), new TargetState(livingAttacked.getHealth(), now));
+        }
+
+        Camera camera = client.gameRenderer.getCamera();
+        Vec3d camPos = camera.getPos();
+        Matrix4f viewMatrix = new Matrix4f().rotation(camera.getRotation().conjugate(new Quaternionf()));
+        Matrix4f projMatrix = client.gameRenderer.getBasicProjectionMatrix(
+                client.gameRenderer.getFov(camera, tickDelta, true)
+        );
+        Matrix4f viewProj = new Matrix4f(projMatrix).mul(viewMatrix);
+
+        int screenWidth = client.getWindow().getScaledWidth();
+        int screenHeight = client.getWindow().getScaledHeight();
+
+        Iterator> iterator = hitTargets.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<Integer, TargetState> entry = iterator.next();
+            int entityId = entry.getKey();
+            TargetState state = entry.getValue();
+
+            Entity entity = client.world.getEntityById(entityId);
+            if (!(entity instanceof LivingEntity living) || !living.isAlive()) {
+                iterator.remove();
+                continue;
+            }
+
+            float currentHealth = Math.max(0f, living.getHealth());
+            if (currentHealth < state.lastHealth || living.hurtTime > 0) {
+                state.lastHitTimeMs = now;
+            }
+            state.lastHealth = currentHealth;
+
+            if (now - state.lastHitTimeMs > DISPLAY_DURATION_MS) {
+                iterator.remove();
+                continue;
+            }
+
+            Vec3d worldPos = getInterpolatedPos(living, tickDelta).add(0.0, living.getHeight() + 0.45, 0.0);
+            Vec3d relPos = worldPos.subtract(camPos);
+
+            Vector4f clip = new Vector4f((float) relPos.x, (float) relPos.y, (float) relPos.z, 1.0f);
+            clip.mul(viewProj);
+
+            if (clip.w <= 0.001f) {
+                continue;
+            }
+
+            float ndcX = clip.x / clip.w;
+            float ndcY = clip.y / clip.w;
+
+            if (ndcX < -1.2f || ndcX > 1.2f || ndcY < -1.2f || ndcY > 1.2f) {
+                continue;
+            }
+
+            int centerX = (int) ((ndcX * 0.5f + 0.5f) * screenWidth);
+            int centerY = (int) ((0.5f - ndcY * 0.5f) * screenHeight);
+
+            double distance = Math.max(1.0, relPos.length());
+            float scale = Math.max(0.6f, Math.min(1.25f, (float) (8.0 / distance)));
+
+            drawEntityHealthLabel(context, client.textRenderer, living, centerX, centerY, scale);
+        }
+    }
+
+    private void drawEntityHealthLabel(
+            DrawContext context,
+            TextRenderer textRenderer,
+            LivingEntity target,
+            int centerX,
+            int centerY,
+            float scale
+    ) {
+        context.getMatrices().push();
+        context.getMatrices().translate((float) centerX, (float) centerY, 0.0f);
+        context.getMatrices().scale(scale, scale, 1.0f);
+
+        Text nameText = target.getDisplayName();
+        int nameWidth = textRenderer.getWidth(nameText);
+        context.drawTextWithShadow(textRenderer, nameText, -nameWidth / 2, -10, 0xFFFFFF);
+
+        float health = Math.max(0f, target.getHealth());
+        float maxHealth = Math.max(1f, target.getMaxHealth());
+        String hpLabel = String.format("%.1f/%.1f", health, maxHealth);
+        int hpWidth = textRenderer.getWidth(hpLabel);
+        int hpX = -hpWidth / 2;
+        int hpY = 0;
+
+        context.drawTextWithShadow(textRenderer, hpLabel, hpX, hpY, 0xFF5252);
+        context.drawTextWithShadow(textRenderer, hpLabel, hpX + 1, hpY, 0xFF5252);
+
+        context.getMatrices().pop();
+    }
+
+    private Vec3d getInterpolatedPos(Entity entity, float tickDelta) {
+        double x = entity.prevX + (entity.getX() - entity.prevX) * tickDelta;
+        double y = entity.prevY + (entity.getY() - entity.prevY) * tickDelta;
+        double z = entity.prevZ + (entity.getZ() - entity.prevZ) * tickDelta;
+        return new Vec3d(x, y, z);
+    }
+}
+￼Enter
