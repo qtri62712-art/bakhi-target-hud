@@ -1,0 +1,9 @@
+herepackage com.triquang.bakhi;
+
+import net.fabricmc.api.ModInitializer;
+
+public class BakhiTargetHUD implements ModInitializer {
+    @Override
+    public void onInitialize() {
+    }
+}
